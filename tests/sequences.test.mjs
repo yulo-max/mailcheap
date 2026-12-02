@@ -915,6 +915,29 @@ describe("sequences", () => {
 		assert.equal(await m.SequenceEnrollment.countDocuments({ accountId: user.accountId }), 1, "nobody else joined");
 	});
 
+	test("a run leaves out the reviewmail v5 imports, and still takes in other active contacts", async () => {
+		const user = await customer("backfill-reviewmail@example.com");
+		await signUp(user, "lead@reviewmail.example.org");
+		await signUp(user, "us@reviewmail.example.org", { reviewmail_v5_us: "yes" });
+		await signUp(user, "in@reviewmail.example.org", { reviewmail_v5_in: "yes" });
+		await signUp(user, "late@reviewmail.example.org", { reviewmail_v5_us_17h: "yes" });
+		await signUp(user, "no@reviewmail.example.org", { reviewmail_v5_us: "no" });
+		await flushAfter();
+		const sequence = await ok(
+			api(user.key, "POST", "/sequences", { name: "Sales", steps: [{ dayOffset: 1, variants: [variant("Day 1", "Hi.")] }] }),
+			201
+		);
+		await ok(api(user.key, "PATCH", `/sequences/${sequence.id}`, { status: "active" }));
+		await flushAfter();
+
+		const first = await runDue(0);
+		assert.equal(first.backfilled, 2);
+		const enrolled = await m.SequenceEnrollment.distinct("contactId", { accountId: user.accountId });
+		const emails = (await m.Contact.find({ accountId: user.accountId, _id: { $in: enrolled } }).lean()).map(({ email }) => email).sort();
+		assert.deepEqual(emails, ["lead@reviewmail.example.org", "no@reviewmail.example.org"]);
+		assert.equal((await runDue(1)).backfilled, 0, "the next run leaves them out too");
+	});
+
 	test("a run brings back a nextAt set later than its step is due, and queues it", async () => {
 		const user = await customer("unstick@example.com");
 		const sequence = await ok(
